@@ -70,12 +70,22 @@ non-leader gets a not-leader status instead of being bounced again.
 
 ## Persistence and recovery
 
-- `vote.json`, `snapshot.json`, and `purged.json` use `write_atomic` (tmp,
-  fsync, rename, fsync dir); stale `*.tmp` files are removed on startup. Log
-  entries use plain `std::fs::write` without fsync, so a power loss can leave an
-  unreadable entry, which strict recovery treats as a hard error.
-- Strict recovery (default): any unreadable vote, log entry, or snapshot fails
-  startup. The fix is to roll back to a compatible binary.
+- `vote.json`, `snapshot.json`, `purged.json`, and `node_id` use `write_atomic`
+  (tmp, fsync, rename, fsync dir); stale `*.tmp` files in `raft/` and
+  `raft/log/` are removed on startup.
+- `append_to_log` returns only once its entries are durable, because openraft
+  acks the append to the leader right after: `persist_log_entries` writes each
+  entry as tmp, fsync, rename, then fsyncs `raft/log/` once per batch.
+  `delete_conflict_logs_since` also fsyncs `raft/log/`, so an undone removal
+  cannot resurrect a stale entry past the new log end.
+- A log entry that is truncated (empty, or a serde EOF error) and above every
+  intact entry is a write that never became durable: startup moves it to
+  `*.json.torn` and the leader re-sends it. A truncated entry below an intact one
+  is corruption and follows strict/lenient recovery.
+- Entries at or below `purged.json` are dropped on load; purge removals are not
+  fsynced.
+- Strict recovery (default): any other unreadable vote, log entry, or snapshot
+  fails startup. The fix is to roll back to a compatible binary.
 - `--allow-partial-wal-recovery` skips bad records instead. Each skipped record
   is lost committed state (nodes, jobs, reservations); `skipped_records` is
   logged at ERROR. Only for deliberate forensic recovery after assessing the loss.
